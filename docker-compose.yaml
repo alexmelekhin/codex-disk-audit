@@ -1,0 +1,45 @@
+services:
+  audit:
+    image: codex-disk-audit
+    build:
+      context: .
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+
+    working_dir: /repo
+    command: bash
+
+    stdin_open: true
+    tty: true
+    ipc: host
+
+    tmpfs:
+      - /tmp:size=2g
+
+    network_mode: host
+    environment:
+      HTTP_PROXY: ${HTTP_PROXY}
+      HTTPS_PROXY: ${HTTPS_PROXY}
+      ALL_PROXY: ${ALL_PROXY}
+      NO_PROXY: ${NO_PROXY}
+
+    volumes:
+      - type: bind
+        source: .
+        target: /repo
+        read_only: true
+
+
+      - type: bind
+        source: ./work
+        target: /repo/work
+
+      - type: bind
+        source: ${AUDIT_DIR}
+        target: /target
+        read_only: true
+
+      - type: bind
+        source: ${CODEX_HOME}
+        target: /home/node/.codex

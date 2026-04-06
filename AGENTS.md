@@ -1,12 +1,12 @@
 # Disk audit rules
 
 ## Mission
-Audit the mounted directory `./target` and produce a Markdown report.
+Audit the mounted directory `/target` and produce a Markdown report.
 
 ## Hard constraints
-- Treat `./target` as immutable evidence.
-- Never modify, move, rename, chmod, chown, or delete anything under `./target`.
-- Never write inside `./target`.
+- Treat `/target` as immutable evidence.
+- Never modify, move, rename, chmod, chown, or delete anything under `/target`.
+- Never write inside `/target`.
 - Never modify repository files, except writing generated artifacts into `./work`.
 - Do not use web search.
 - Do not use MCP servers or external tools unless explicitly enabled by the user.

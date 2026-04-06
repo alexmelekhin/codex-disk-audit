@@ -8,14 +8,18 @@ This setup intentionally separates three layers:
 
 1. **Project config** inside the repository — only the agent behavior for this task.
 2. **AGENTS.md** inside the repository — persistent instructions for the agent. Codex reads `AGENTS.md` before starting work, so it is the right place for stable repo-specific rules.
-3. **Dedicated `CODEX_HOME` outside the repository** — stores local authentication separately and is never committed to Git. If file-based credential storage is used, Codex keeps credentials in `auth.json` inside `CODEX_HOME`. That file must be treated as secret and must never be committed.
+3. **Dedicated `CODEX_HOME` outside the repository** — local authentication stored separately and never committed to Git.
+
+If file-based credential storage is used, Codex keeps credentials in `auth.json` inside `CODEX_HOME`. That file must be treated as secret and must never be committed.
 
 ## Security model
 
-For local Codex, the default model is intentionally restrictive. In practice, it is best to prefer `workspace-write` for normal local tasks and reserve full access only for tightly controlled containers. In this repository, the container is set up so that:
+This repository uses a practical low-risk container setup:
 
-* the repository itself and the analyzed directory are mounted read-only;
-* a separate `work/` directory remains writable only for the generated report;
+* the analyzed directory is mounted read-only;
+* the repository root stays read-only, while `work/` is mounted back in as a separate writable bind mount for generated output;
+* `CODEX_HOME` is mounted writable because Codex needs writable local runtime and auth state;
+* the container also gets writable `/tmp` via `tmpfs`, plus `host` IPC and network mode for practical local execution;
 * the agent runs in `workspace-write`, not in `danger-full-access`.
 
 ## Repository layout
@@ -25,6 +29,8 @@ For local Codex, the default model is intentionally restrictive. In practice, it
 ├── .codex/
 │   └── config.toml
 ├── AGENTS.md
+├── docker-compose.yaml
+├── docker_run.sh
 ├── prompts/
 │   └── disk_audit.md
 ├── work/
@@ -51,12 +57,12 @@ File `AGENTS.md`:
 # Disk audit rules
 
 ## Mission
-Audit the mounted directory `./target` and produce a Markdown report.
+Audit the mounted directory `/target` and produce a Markdown report.
 
 ## Hard constraints
-- Treat `./target` as immutable evidence.
-- Never modify, move, rename, chmod, chown, or delete anything under `./target`.
-- Never write inside `./target`.
+- Treat `/target` as immutable evidence.
+- Never modify, move, rename, chmod, chown, or delete anything under `/target`.
+- Never write inside `/target`.
 - Never modify repository files, except writing generated artifacts into `./work`.
 - Do not use web search.
 - Do not use MCP servers or external tools unless explicitly enabled by the user.
@@ -85,12 +91,12 @@ Produce a Markdown report with:
 File `prompts/disk_audit.md`:
 
 ```md
-Audit the mounted directory `./target` recursively and create a Markdown storage report.
+Audit the mounted directory `/target` recursively and create a Markdown storage report.
 
 Important constraints:
-- Treat `./target` as immutable evidence.
-- Never modify, move, rename, or delete anything under `./target`.
-- Never write inside `./target`.
+- Treat `/target` as immutable evidence.
+- Never modify, move, rename, or delete anything under `/target`.
+- Never write inside `/target`.
 - Never modify repository files, except writing generated artifacts into `./work`.
 - Do not use web search.
 
@@ -136,10 +142,21 @@ File `Dockerfile`:
 ```dockerfile
 FROM node:20-bookworm-slim
 
-RUN npm i -g @openai/codex@latest
+ARG UID=1000
+ARG GID=1000
 
+RUN if [ "$GID" != "1000" ]; then groupmod -g "$GID" node; fi \
+ && if [ "$UID" != "1000" ]; then usermod -u "$UID" -g "$GID" node; fi \
+ && npm i -g @openai/codex@latest
+
+ENV HOME=/home/node
+USER node
 WORKDIR /repo
 ```
+
+This image creates a non-root user inside the container. By default it uses UID/GID `1000`, but those values can be overridden at build time to match the host user.
+
+The current image also installs `bubblewrap`, `ca-certificates`, and `curl`, which keeps Codex CLI functional in this containerized setup.
 
 ## 6) Prepare isolated Codex home outside the repo
 
@@ -199,8 +216,13 @@ That file contains access tokens and must be treated like a password.
 From the repository root:
 
 ```bash
-docker build -t codex-disk-audit .
+docker build \
+  --build-arg UID="$(id -u)" \
+  --build-arg GID="$(id -g)" \
+  -t codex-disk-audit .
 ```
+
+If you prefer fixed defaults, you can omit the build arguments and the image will use UID/GID `1000`.
 
 ## 9) Run the audit container
 
@@ -209,27 +231,29 @@ Set the target directory through an environment variable and use that variable i
 ```bash
 mkdir -p work
 
-export CODEX_HOME="$HOME/.codex-disk-audit"
 export AUDIT_DIR=/mnt/ssd1/
+export CODEX_HOME="$HOME/.codex-disk-audit"
+export UID="$(id -u)"
+export GID="$(id -g)"
 
-docker run --rm -it \
-  --read-only \
-  --tmpfs /tmp:size=2g \
-  --mount type=bind,src="$PWD",dst=/repo,readonly \
-  --mount type=bind,src="$PWD/work",dst=/repo/work \
-  --mount type=bind,src="$AUDIT_DIR",dst=/repo/target,readonly \
-  --mount type=bind,src="$CODEX_HOME",dst=/root/.codex,readonly \
-  --workdir /repo \
-  codex-disk-audit \
-  bash
+docker compose run --rm audit
 ```
 
-The idea of this setup is:
+There is also a helper script with the same flow:
+
+```bash
+./docker_run.sh
+```
+
+Mount layout:
 
 * `/repo` is read-only;
-* `/repo/work` is writable only for the result;
-* `/repo/target` is the read-only directory being analyzed;
-* `/root/.codex` is the read-only login cache.
+* `/repo/work` is writable for generated output;
+* `/target` is the read-only directory being analyzed;
+* `/home/node/.codex` is the writable login and runtime state directory;
+* `/tmp` is a writable `tmpfs` mount.
+
+The Compose service currently opens an interactive shell with `bash`, enables `stdin_open` and `tty`, and uses `host` network mode plus `host` IPC.
 
 ## 10) Verify auth inside the container
 
@@ -248,8 +272,7 @@ Inside the container:
 ```bash
 codex exec \
   --skip-git-repo-check \
-  --sandbox workspace-write \
-  --ask-for-approval never \
+  --dangerously-bypass-approvals-and-sandbox \
   -o /repo/work/report.md \
   "$(cat /repo/prompts/disk_audit.md)"
 ```
@@ -258,7 +281,9 @@ Why `workspace-write` is used here:
 
 * it is the most practical low-friction mode for local work;
 * it is better aligned with this task than `danger-full-access`;
-* the analyzed directory is already mounted read-only, so the agent can inspect it but cannot modify it.
+* the analyzed directory is mounted read-only at `/target`, so the agent can inspect it but cannot modify it;
+* `--dangerously-bypass-approvals-and-sandbox` means Codex itself will not stop for approval prompts and will not enforce its own sandbox, so the real safety boundary must come from the container mounts;
+* in this setup that boundary is the container configuration: `/target` is mounted read-only, `/repo` is read-only except for `/repo/work`, and writable state is limited to places Codex needs such as `/home/node/.codex` and `/tmp`.
 
 ## 12) Expected output
 

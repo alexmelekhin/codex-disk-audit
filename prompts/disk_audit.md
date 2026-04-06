@@ -1,9 +1,9 @@
-Audit the mounted directory `./target` recursively and create a Markdown storage report.
+Audit the mounted directory `/target` recursively and create a Markdown storage report.
 
 Important constraints:
-- Treat `./target` as immutable evidence.
-- Never modify, move, rename, or delete anything under `./target`.
-- Never write inside `./target`.
+- Treat `/target` as immutable evidence.
+- Never modify, move, rename, or delete anything under `/target`.
+- Never write inside `/target`.
 - Never modify repository files, except writing generated artifacts into `./work`.
 - Do not use web search.
 
